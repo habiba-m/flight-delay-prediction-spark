@@ -16,8 +16,20 @@ spark.sparkContext.setLogLevel("ERROR")
 path = sys.argv[1]
 
 raw = spark.read.csv(path, header=True, inferSchema=True)
-flights = (raw.filter((F.col("CANCELLED") == 0) & (F.col("DIVERTED") == 0))
-    .withColumn("flight_date", F.to_date(F.to_timestamp("FL_DATE", "M/d/yyyy h:mm:ss a")))
+
+flights = (raw.select(
+        F.col("DayOfWeek").alias("DAY_OF_WEEK"),
+        F.to_date(F.col("FlightDate").cast("string")).alias("flight_date"),
+        F.col("Reporting_Airline").alias("OP_UNIQUE_CARRIER"),
+        F.col("Origin").alias("ORIGIN"),
+        F.col("Dest").alias("DEST"),
+        F.col("CRSDepTime").alias("CRS_DEP_TIME"),
+        F.col("DepDel15").alias("DEP_DEL15"),
+        F.col("Cancelled").alias("CANCELLED"),
+        F.col("Diverted").alias("DIVERTED"),
+        F.col("CRSElapsedTime").alias("CRS_ELAPSED_TIME"),
+        F.col("Distance").alias("DISTANCE"))
+    .filter((F.col("CANCELLED") == 0) & (F.col("DIVERTED") == 0))
     .withColumn("dep_hour_local", (F.col("CRS_DEP_TIME") / 100).cast("int") % 24)
     .withColumn("label", F.col("DEP_DEL15").cast("int")))
 

@@ -59,7 +59,7 @@ packaging==26.4
     # via
     #   ipykernel
     #   matplotlib
-pandas==3.1.2
+pandas==2.3.3
     # via flight-delay-prediction-spark
 parso==0.8.7
     # via jedi
@@ -96,6 +96,8 @@ python-dateutil==4.0.0
     #   jupyter-client
     #   matplotlib
     #   pandas
+pytz==2026.6
+    # via pandas
 pyzmq==27.3.0
     # via
     #   ipykernel

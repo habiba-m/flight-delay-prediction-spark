@@ -4,3 +4,11 @@ data/
 .DS_Store
 __pycache__/
 .ipynb_checkpoints/
+.venv/
+spark-warehouse/
+metastore_db/
+derby.log
+.venv/
+spark-warehouse/
+metastore_db/
+derby.log

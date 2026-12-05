@@ -99,3 +99,7 @@ uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02 --
 If you have the group's `weather_top30_2018-10-31_2018-12-02.zip`, place it in `data/raw/weather/`. The notebook uses that archive when present. Run [`Code/Data_Preprocessing/bts_weather_join.ipynb`](Code/Data_Preprocessing/bts_weather_join.ipynb) with PySpark 4.2.0. Set `WEATHER_JOIN_OUTPUT` to a new path when rerunning an existing export. The notebook reloads the result to verify that flight and label counts are preserved and every matched observation falls in the required UTC hour.
 
 A full rerun from the PREZIP CSV and extracted ASOS files reproduced both published Parquet datasets row for row.
+
+## Data
+uv run python scripts/download_bts.py --years 2018 --months 11
+uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02 --stations $(cat data_config/top30_airports.txt)

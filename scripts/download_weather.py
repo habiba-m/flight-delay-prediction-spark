@@ -1,15 +1,18 @@
 """Download ASOS/METAR weather from the Iowa Environmental Mesonet (IEM) for every airport
 that appears as an origin or destination in the BTS files.
 
-Expects the prezipped BTS column names (Origin, Dest). Saves one file per station per year
-as asos_<station>_<year>.csv, with timestamps in UTC. Existing files are skipped, so an
-interrupted run can simply be re-run. Station-years with no data are listed in
-missing_stations.txt.
+Expects the prezipped BTS column names (Origin, Dest). Saves one file per station for the
+requested UTC window as asos_<station>_<start>_<end>.csv. Existing files are skipped, so an
+interrupted run can simply be re-run. Stations with no data are listed in missing_stations.txt.
 
-Usage: uv run python scripts/download_weather.py --years 2018 --bts-dir data/raw/bts --out data/raw/weather
+Pad the window by a day on each side of the flight dates: late-evening local flights fall on
+the next UTC day, and lagged weather features reach back before the first flight.
+
+Usage: uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02 --bts-dir data/raw/bts --out data/raw/weather
 """
 import argparse
 import time
+from datetime import date
 from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError
@@ -57,53 +60,57 @@ def fetch(params, attempts=5):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--years", nargs="+", type=int, required=True)
+    # date.fromisoformat rejects typos up front instead of after hundreds of empty requests
+    parser.add_argument("--start", type=date.fromisoformat, required=True, help="utc start date, e.g. 2018-10-31")
+    parser.add_argument("--end", type=date.fromisoformat, required=True, help="utc end date (exclusive), e.g. 2018-12-02")
     parser.add_argument("--bts-dir", type=Path, default=Path("data/raw/bts"))
     parser.add_argument("--stations", nargs="+", help="override the airport list, e.g. for a test run")
     parser.add_argument("--out", type=Path, default=Path("data/raw/weather"))
     args = parser.parse_args()
+    if args.end <= args.start:
+        raise SystemExit("--end must be after --start")
     args.out.mkdir(parents=True, exist_ok=True)
 
     stations = args.stations or airports_from_bts(args.bts_dir)
-    print(f"{len(stations)} stations")
+    print(f"{len(stations)} stations, {args.start} to {args.end} (utc)")
     missing_path = args.out / "missing_stations.txt"
     # start fresh each run, then append as we go so a crash keeps the list so far
     missing_path.write_text("")
     n_missing = 0
 
-    for year in args.years:
-        for code in stations:
-            dest = args.out / f"asos_{code}_{year}.csv"
-            if dest.exists():
-                continue
-            params = {
-                "station": code,
-                "data": "all",
-                "sts": f"{year}-01-01T00:00Z",
-                "ets": f"{year + 1}-01-01T00:00Z",
-                # utc avoids daylight-saving ambiguity; convert bts local times to match later
-                "tz": "Etc/UTC",
-                "format": "onlycomma",
-                "latlon": "yes",
-                "missing": "M",
-                "trace": "T",
-                # routine hourly reports plus specials issued when weather changes fast
-                "report_type": [3, 4],
-            }
-            text = fetch(params)
-            # header-only response means iem has no station by that code
-            if len(text.strip().splitlines()) <= 1:
-                with open(missing_path, "a") as f:
-                    f.write(f"{code},{year}\n")
-                n_missing += 1
-            else:
-                tmp = dest.with_name(dest.name + ".part")
-                tmp.write_text(text)
-                tmp.rename(dest)
-            # iem rate-limits by ip, so stay at about one request per second
-            time.sleep(1)
+    for code in stations:
+        # dates in the name, so a run over a different window never skips these files
+        dest = args.out / f"asos_{code}_{args.start}_{args.end}.csv"
+        if dest.exists():
+            continue
+        params = {
+            "station": code,
+            "data": "all",
+            "sts": f"{args.start}T00:00Z",
+            "ets": f"{args.end}T00:00Z",
+            # utc avoids daylight-saving ambiguity; convert bts local times to match later
+            "tz": "Etc/UTC",
+            "format": "onlycomma",
+            "latlon": "yes",
+            "missing": "M",
+            "trace": "T",
+            # routine hourly reports plus specials issued when weather changes fast
+            "report_type": [3, 4],
+        }
+        text = fetch(params)
+        # header-only response means iem has no station by that code
+        if len(text.strip().splitlines()) <= 1:
+            with open(missing_path, "a") as f:
+                f.write(f"{code},{args.start},{args.end}\n")
+            n_missing += 1
+        else:
+            tmp = dest.with_name(dest.name + ".part")
+            tmp.write_text(text)
+            tmp.rename(dest)
+        # iem rate-limits by ip, so stay at about one request per second
+        time.sleep(1)
 
-    print(f"done; {n_missing} station-years with no data (see {missing_path})")
+    print(f"done; {n_missing} stations with no data (see {missing_path})")
 
 
 if __name__ == "__main__":

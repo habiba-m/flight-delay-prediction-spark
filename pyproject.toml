@@ -8,7 +8,7 @@ dependencies = [
     "matplotlib>=3.11.2",
     "pandas<3",
     "pyarrow>=26.0.1",
-    "pyspark>=4.3.0",
+    "pyspark>=4.2.0",
 ]
 
 [dependency-groups]

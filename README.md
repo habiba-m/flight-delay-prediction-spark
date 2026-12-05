@@ -2,7 +2,7 @@
 
 ## Processed flight dataset
 
-[`Data/processed/flights.parquet`](Data/processed/flights.parquet) contains **578,800 flights** from the Bureau of Transportation Statistics On-Time Reporting data for **November 1–30, 2018**, based on local flight dates. The source contained 586,231 records. Preprocessing removed 6,254 cancelled flights and 1,177 diverted flights and retained the 17 columns below.
+[`data/processed/flights.parquet`](data/processed/flights.parquet) contains **578,800 flights** from the Bureau of Transportation Statistics On-Time Reporting data for **November 1–30, 2018**, based on local flight dates. The source contained 586,231 records. Preprocessing removed 6,254 cancelled flights and 1,177 diverted flights and retained the 17 columns below.
 
 The target `label` comes from BTS `DEP_DEL15`. Label `1` means the flight departed at least 15 minutes late. There are 103,543 positive labels (17.89%) and 475,257 negative labels. Weather data can be joined in a separate step using the origin airport and UTC timestamp.
 
@@ -12,7 +12,7 @@ Run from the repository root with an active Spark session.
 
 ```python
 spark.conf.set("spark.sql.session.timeZone", "UTC")
-flights = spark.read.parquet("Data/processed/flights.parquet")
+flights = spark.read.parquet("data/processed/flights.parquet")
 flights.printSchema()
 ```
 
@@ -40,19 +40,25 @@ flights.printSchema()
 
 ### Reproduce the export
 
-Place the complete 28-column BTS input at `Data/T_ONTIME_REPORTING.csv`. Run [`Code/Data_Preprocessing/bts_flight_preprocessing.ipynb`](Code/Data_Preprocessing/bts_flight_preprocessing.ipynb) with PySpark 4.2.0 and `airportsdata` 20261126. Set `FLIGHT_OUTPUT_PARQUET` to a new path before rerunning when the default output already exists. The notebook writes and reloads the Parquet to verify the schema, row count, label counts, missing values, and timestamp consistency.
+Use the BTS download script from [PR #2](https://github.com/habiba-m/flight-delay-prediction-spark/pull/2) to create `data/raw/bts/bts_2018_11.csv`.
+
+```bash
+uv run python scripts/download_bts.py --years 2018 --months 11
+```
+
+Run [`Code/Data_Preprocessing/bts_flight_preprocessing.ipynb`](Code/Data_Preprocessing/bts_flight_preprocessing.ipynb) with PySpark 4.2.0 and `airportsdata` 20261126. The notebook maps PREZIP columns such as `FlightDate`, `Reporting_Airline`, and `Origin` to `FL_DATE`, `OP_UNIQUE_CARRIER`, and `ORIGIN`. Set `FLIGHT_INPUT_CSV` to use another compatible CSV, or `FLIGHT_OUTPUT_PARQUET` to write to a new path when the default output exists. The notebook reloads the Parquet to verify the schema, row count, label counts, missing values, and timestamps.
 
 Departure conversion uses the origin airport's IANA time zone. When a local scheduled departure falls in the repeated hour at the end of daylight saving time, the notebook uses the earlier UTC instant. This rule affected 13 flights.
 
 ## Flights with origin airport weather
 
-[`Data/processed/flights_with_weather.parquet`](Data/processed/flights_with_weather.parquet) contains the same **578,800 flights** and **33 columns**. It retains the 17 flight columns and adds weather observations, derived features, and match metadata. The departure-delay target and label counts are unchanged.
+[`data/processed/flights_with_weather.parquet`](data/processed/flights_with_weather.parquet) contains the same **578,800 flights** and **33 columns**. It retains the 17 flight columns and adds weather observations, derived features, and match metadata. The departure-delay target and label counts are unchanged.
 
 Weather comes from Iowa Environmental Mesonet ASOS/METAR reports for the 30 busiest BTS origin airports. The archive contains 27,473 reports from October 31 through December 1, 2018, in UTC. [IEM weather data and field descriptions](https://mesonet.agron.iastate.edu/request/download.phtml)
 
 ### Matching rule and coverage
 
-For each station and UTC hour, keep the last observation in that hour. Left-join flights by `ORIGIN` and the start of the **previous complete UTC hour** relative to `sched_dep_utc`. For example, a flight at 00:20 UTC uses the last observation from 23:00 through 23:59 UTC on the previous day. Weather features remain null when no report matches.
+For each station and UTC hour, keep the last observation in that hour. Left-join flights by `ORIGIN` and `date_trunc('hour', sched_dep_utc) - INTERVAL 1 HOUR`. This uses the complete UTC timestamp, so a flight at 00:20 UTC uses the last observation from 23:00 through 23:59 UTC on the previous day. Weather features remain null when no report matches.
 
 | Coverage | Flights |
 | --- | ---: |
@@ -81,7 +87,15 @@ Trace precipitation is stored as `p01i = 0.0` with `trace_precip = true` and `pr
 
 ```python
 spark.conf.set("spark.sql.session.timeZone", "UTC")
-flights_with_weather = spark.read.parquet("Data/processed/flights_with_weather.parquet")
+flights_with_weather = spark.read.parquet("data/processed/flights_with_weather.parquet")
 ```
 
-Place `weather_top30_2018-10-31_2018-12-02.zip` in `Data/` alongside the `processed/` directory. Run [`Code/Data_Preprocessing/bts_weather_join.ipynb`](Code/Data_Preprocessing/bts_weather_join.ipynb) with PySpark 4.2.0. Set `WEATHER_JOIN_OUTPUT` to a new output path when rerunning an existing export. The notebook reloads the result to verify that flight and label counts are preserved and every matched observation falls in the required UTC hour.
+Use the ASOS CSVs generated by the [PR #2](https://github.com/habiba-m/flight-delay-prediction-spark/pull/2) download script in `data/raw/weather/`.
+
+```bash
+uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02 --stations $(cat data_config/top30_airports.txt)
+```
+
+If you have the group's `weather_top30_2018-10-31_2018-12-02.zip`, place it in `data/raw/weather/`. The notebook uses that archive when present. Run [`Code/Data_Preprocessing/bts_weather_join.ipynb`](Code/Data_Preprocessing/bts_weather_join.ipynb) with PySpark 4.2.0. Set `WEATHER_JOIN_OUTPUT` to a new path when rerunning an existing export. The notebook reloads the result to verify that flight and label counts are preserved and every matched observation falls in the required UTC hour.
+
+A full rerun from the PREZIP CSV and extracted ASOS files reproduced both published Parquet datasets row for row.

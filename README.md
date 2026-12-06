@@ -1,5 +1,19 @@
 # flight-delay-prediction-spark
 
+## Data
+```bash
+uv run python scripts/download_bts.py --years 2018 --months 11
+curl -L -o data/external/ourairports_airports.csv https://davidmegginson.github.io/ourairports-data/airports.csv
+uv run python scripts/build_station_map.py
+uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02
+```
+
+Station IDs: BTS uses IATA codes; IEM uses FAA IDs in the lower 48 and ICAO IDs elsewhere.
+`scripts/build_station_map.py` builds the mapping from OurAirports (downloaded YYYY-MM-DD).
+Because OurAirports reflects current codes, not 2018's, PBI (since recoded to DJT) is set by
+hand in the script. PSE has no IEM data for Nov 2018 and is left to the fill step.
+Weather files have an `airport` column (BTS code) added before IEM's `station` column; join on `airport`.
+
 ## Processed flight dataset
 
 [`data/processed/flights.parquet`](data/processed/flights.parquet) contains **578,800 flights** from the Bureau of Transportation Statistics On-Time Reporting data for **November 1–30, 2018**, based on local flight dates. The source contained 586,231 records. Preprocessing removed 6,254 cancelled flights and 1,177 diverted flights and retained the 17 columns below.
@@ -58,7 +72,7 @@ Weather comes from Iowa Environmental Mesonet ASOS/METAR reports covering 344 of
 
 ### Matching rule and coverage
 
-For each BTS `airport` and UTC hour, keep the last observation in that hour. Left-join flight `ORIGIN` to weather `airport` and match `date_trunc('hour', sched_dep_utc) - INTERVAL 1 HOUR`. For example, a flight at 00:20 UTC uses the last report from 23:00 through 23:59 UTC on the previous day. An IEM station can have a different code, such as `PANC` for BTS airport `ANC`. Weather features remain null when no report matches.
+For each BTS `airport` and UTC hour, keep the last observation in that hour. Left-join flight `ORIGIN` to weather `airport` and match `date_trunc('hour', sched_dep_utc) - INTERVAL 1 HOUR`. For example, a flight at 00:20 UTC uses the last report from 23:00 through 23:59 UTC on the previous day. An IEM station can have a different code, such as `PANC` for BTS airport `ANC`. Weather features remain null when no report matches. The export uses a departure-relative window. A model with an earlier prediction deadline must match weather at that deadline.
 
 | Coverage | Flights |
 | --- | ---: |
@@ -90,7 +104,7 @@ spark.conf.set("spark.sql.session.timeZone", "UTC")
 flights_with_weather = spark.read.parquet("data/processed/flights_with_weather.parquet")
 ```
 
-Place `weather_2018-11_all_airports.zip` in `data/raw/weather/`, or put the mapped ASOS station CSVs directly in that directory. To recreate the mapped input, run the updated downloader with its station map from Sabine’s branch. [Mapped weather downloader](https://github.com/habiba-m/flight-delay-prediction-spark/blob/56316f6199be7c14bb02ce1777472f1ad2e45697/scripts/download_weather.py)
+Place `weather_2018-11_all_airports.zip` in `data/raw/weather/`, or put the mapped ASOS station CSVs directly in that directory. To recreate the mapped input, use the downloader and station map in this repository. [Mapped weather downloader](https://github.com/habiba-m/flight-delay-prediction-spark/blob/56316f6199be7c14bb02ce1777472f1ad2e45697/scripts/download_weather.py)
 
 ```bash
 uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02
@@ -99,57 +113,3 @@ uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02
 Run [`Code/Data_Preprocessing/bts_weather_join.ipynb`](Code/Data_Preprocessing/bts_weather_join.ipynb) with PySpark 4.2.0. Set `WEATHER_JOIN_INPUT` to select a different equally formatted CSV directory or ZIP archive and `WEATHER_JOIN_OUTPUT` to choose a new output path. The notebook checks for malformed CSV rows, mismatched airport codes, and conflicting observations at the same airport and timestamp. It reloads the result to verify row counts, labels, and the UTC match window.
 
 The full rerun preserved all 578,800 original 17-column flight rows and matched 203,035 more flights than the earlier Top 30 snapshot. Among the remaining gaps, PSE had no reports and RNO had 299 flights with no report in the required previous hour.
-
-## Spark Random Forest
-
-The Random Forest uses the same feature sets, weather imputation, class weights, and temporal split as the shared weather model at commit `f8051e9`. It trains on November 1–23, 2018 (438,116 flights), and evaluates on November 24–30 (140,684 flights). Both configurations use a classification threshold of 0.50.
-
-With flight, weather, congestion, and inbound aircraft features, the two configurations produced the following results on the same test set.
-
-| Random Forest | Trees | Max depth | Feature subset | ROC-AUC | PR-AUC | Precision | Recall | F1 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Initial | 60 | 10 | 0.10 | 0.783 | 0.509 | 0.419 | 0.663 | 0.513 |
-| Tuned | 60 | 14 | 0.30 | 0.801 | 0.589 | 0.483 | 0.619 | 0.543 |
-
-Tuning compared six configurations using three expanding training windows with validation periods November 13–16, 17–20, and 21–23. The selected configuration increased mean validation PR-AUC from 0.447 to 0.544 before being refit on the full training period. The CSVs include [initial results for all four feature sets](results/random_forest_f8051e9_metrics.csv), [validation scores by fold](results/random_forest_f8051e9_rolling_validation.csv), and [tuned test results and the confusion matrix](results/random_forest_f8051e9_tuned_metrics.csv).
-
-Run from the repository root with PySpark 4.2.0 and a fresh output path for the inbound Parquet. The two-hour cutoff applies to inbound aircraft observations. Weather comes from the previous complete UTC hour in the joined data.
-
-```bash
-spark-submit --master 'local[8]' --driver-memory 16g --conf spark.sql.shuffle.partitions=48 \
-  Code/Modeling/build_inbound_features.py data/raw/bts/bts_2018_11.csv \
-  data/processed/inbound_features.parquet --horizon-hours 2
-spark-submit --master 'local[8]' --driver-memory 16g --conf spark.sql.shuffle.partitions=48 \
-  Code/Modeling/weather_model.py data/processed/flights_with_weather.parquet \
-  --inbound data/processed/inbound_features.parquet --random-forest-only \
-  --metrics-out results/random_forest_f8051e9_rerun.csv
-```
-
-Reuse the inbound Parquet to rerun tuning and evaluate the selected configuration.
-
-```bash
-spark-submit --master 'local[12]' --driver-memory 24g --conf spark.sql.shuffle.partitions=48 \
-  Code/Modeling/weather_model.py data/processed/flights_with_weather.parquet \
-  --inbound data/processed/inbound_features.parquet --tune-rf \
-  --rf-validation-out results/random_forest_f8051e9_rolling_validation_rerun.csv \
-  --metrics-out results/random_forest_f8051e9_tuned_rerun.csv
-```
-
-### Spark scaling with Random Forest
-
-On one Rivanna node, we ran the same flight-and-weather workload three times each with Spark `local[1]`, `local[4]`, and `local[8]`. The experiment loaded all 578,800 flights and trained on the 438,116 flights from November 1–23. All runs used 12 input partitions, 48 shuffle partitions, and the same 60-tree forest with depth 10 and a feature subset of 0.10. The forest used flight and weather predictors.
-
-| Spark cores | Median total time (s) | Speedup vs. 1 core |
-| ---: | ---: | ---: |
-| 1 | 252.93 | 1.00× |
-| 4 | 80.79 | 3.13× |
-| 8 | 58.43 | 4.33× |
-
-Total time covers loading and materializing the Parquet, preprocessing and encoding the training data, and fitting the forest. Timing starts after Spark initialization and ends after fitting. See the [nine individual runs](results/spark_rf_scaling_runs.csv) and the [summary by core count](results/spark_rf_scaling_summary.csv).
-
-With PySpark 4.2.0 and at least eight CPU cores available on one node, run the timing driver with a fresh output directory.
-
-```bash
-bash Code/Modeling/benchmark_spark_rf.sh Code/Modeling/benchmark_spark_rf.py \
-  data/processed/flights_with_weather.parquet results/spark_rf_scaling_rerun
-```

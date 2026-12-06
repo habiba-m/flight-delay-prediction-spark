@@ -1,2 +1,0 @@
-features,model,accuracy,precision,recall,f1,roc_auc,pr_auc,threshold,tn,fp,fn,tp,num_trees,max_depth,feature_subset
-+inbound aircraft,random forest,0.7953356458445878,0.48290489522355134,0.619054524361949,0.5425689093653189,0.8012073243103037,0.5890638413268169,0.5,94815,18285,10508,17076,60,14,0.30

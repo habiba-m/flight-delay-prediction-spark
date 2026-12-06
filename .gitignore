@@ -1,5 +1,6 @@
 data/
 *.csv
+!data_config/*.csv
 *.parquet
 .DS_Store
 __pycache__/
@@ -12,3 +13,6 @@ derby.log
 spark-warehouse/
 metastore_db/
 derby.log
+# config files are small and versioned, unlike data csvs
+!data_config/*.csv
+*.log

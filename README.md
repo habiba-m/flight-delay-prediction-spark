@@ -134,3 +134,22 @@ spark-submit --master 'local[12]' --driver-memory 24g --conf spark.sql.shuffle.p
   --rf-validation-out results/random_forest_f8051e9_rolling_validation_rerun.csv \
   --metrics-out results/random_forest_f8051e9_tuned_rerun.csv
 ```
+
+### Spark scaling with Random Forest
+
+On one Rivanna node, we ran the same flight-and-weather workload three times each with Spark `local[1]`, `local[4]`, and `local[8]`. The experiment loaded all 578,800 flights and trained on the 438,116 flights from November 1–23. All runs used 12 input partitions, 48 shuffle partitions, and the same 60-tree forest with depth 10 and a feature subset of 0.10. The forest used flight and weather predictors.
+
+| Spark cores | Median total time (s) | Speedup vs. 1 core |
+| ---: | ---: | ---: |
+| 1 | 252.93 | 1.00× |
+| 4 | 80.79 | 3.13× |
+| 8 | 58.43 | 4.33× |
+
+Total time covers loading and materializing the Parquet, preprocessing and encoding the training data, and fitting the forest. Timing starts after Spark initialization and ends after fitting. See the [nine individual runs](results/spark_rf_scaling_runs.csv) and the [summary by core count](results/spark_rf_scaling_summary.csv).
+
+With PySpark 4.2.0 and at least eight CPU cores available on one node, run the timing driver with a fresh output directory.
+
+```bash
+bash Code/Modeling/benchmark_spark_rf.sh Code/Modeling/benchmark_spark_rf.py \
+  data/processed/flights_with_weather.parquet results/spark_rf_scaling_rerun
+```

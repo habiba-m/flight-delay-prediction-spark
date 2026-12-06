@@ -99,3 +99,21 @@ uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02
 Run [`Code/Data_Preprocessing/bts_weather_join.ipynb`](Code/Data_Preprocessing/bts_weather_join.ipynb) with PySpark 4.2.0. Set `WEATHER_JOIN_INPUT` to select a different equally formatted CSV directory or ZIP archive and `WEATHER_JOIN_OUTPUT` to choose a new output path. The notebook checks for malformed CSV rows, mismatched airport codes, and conflicting observations at the same airport and timestamp. It reloads the result to verify row counts, labels, and the UTC match window.
 
 The full rerun preserved all 578,800 original 17-column flight rows and matched 203,035 more flights than the earlier Top 30 snapshot. Among the remaining gaps, PSE had no reports and RNO had 299 flights with no report in the required previous hour.
+
+## Spark Random Forest
+
+The Random Forest uses the same feature sets, weather imputation, class weights, and temporal split as the shared weather model at commit `f8051e9`. It trains on November 1–23, 2018 (438,116 flights), and evaluates on November 24–30 (140,684 flights). The model uses 60 trees, depth 10, a feature subset of 0.10, and a classification threshold of 0.50.
+
+With flight, weather, congestion, and inbound aircraft features, the model achieved ROC-AUC 0.783, PR-AUC 0.509, precision 0.419, recall 0.663, and F1 0.513. The [results CSV](results/random_forest_f8051e9_metrics.csv) includes all four feature sets and confusion matrices.
+
+Run from the repository root with PySpark 4.2.0 and a fresh output path for the inbound Parquet. The two-hour cutoff applies to inbound aircraft observations. Weather comes from the previous complete UTC hour in the joined data.
+
+```bash
+spark-submit --master 'local[8]' --driver-memory 16g --conf spark.sql.shuffle.partitions=48 \
+  Code/Modeling/build_inbound_features.py data/raw/bts/bts_2018_11.csv \
+  data/processed/inbound_features.parquet --horizon-hours 2
+spark-submit --master 'local[8]' --driver-memory 16g --conf spark.sql.shuffle.partitions=48 \
+  Code/Modeling/weather_model.py data/processed/flights_with_weather.parquet \
+  --inbound data/processed/inbound_features.parquet --random-forest-only \
+  --metrics-out results/random_forest_f8051e9_rerun.csv
+```

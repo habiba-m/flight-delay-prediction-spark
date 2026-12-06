@@ -3,9 +3,15 @@
 Usage:
   python weather_model.py path/to/flights_with_weather.parquet [--covered-only] [--skip-gbt]
                           [--sample 0.1] [--metrics-out metrics.csv]
+                          [--gbt-trees 20] [--gbt-depth 5] [--inbound inbound_features.parquet]
 
-Both feature sets are trained and tested on the same flights, so the comparison is fair.
+Feature sets are cumulative and all trained and tested on the same flights, so the comparison is fair:
+  flight-only  ->  + weather  ->  + congestion  ->  + inbound aircraft (only with --inbound)
 Train: Nov 1-23, test: Nov 24-30 (time-based split).
+
+Congestion = number of scheduled departures at the origin in the flight's hour and the hour before.
+Inbound aircraft = what is known about the plane's previous flight 2 hours before departure
+(from build_inbound_features.py).
 
 Missing weather is handled in three steps (see fill_weather below):
   1. use the latest earlier report at the same airport, up to FILL_HOURS before the missing hour
@@ -31,6 +37,11 @@ WEATHER_NUM = ["tmpf", "dwpf", "sknt", "gust", "vsby", "alti", "p01i"]
 WEATHER_FLAGS = ["trace_precip", "ifr_or_worse", "precip", "thunder", "winter_wx"]
 WEATHER_ALL = WEATHER_NUM + WEATHER_FLAGS + ["flight_cat"]
 WEATHER_CAT = ["flight_cat", "weather_source"]
+CONGESTION_NUM = ["origin_hour_deps", "origin_prev_hour_deps"]
+INBOUND_CAT = ["inbound_status"]
+INBOUND_NUM = ["inbound_delay_min", "turnaround_min"]
+INBOUND_KEY = ["flight_date", "OP_UNIQUE_CARRIER", "ORIGIN", "DEST", "CRS_DEP_TIME"]
+TURNAROUND_CAP = 600  # minutes; a longer gap (or no previous flight) means the aircraft is not a constraint
 
 parser = argparse.ArgumentParser()
 parser.add_argument("path", help="flights_with_weather Parquet from the join notebook")
@@ -39,6 +50,9 @@ parser.add_argument("--covered-only", action="store_true",
 parser.add_argument("--skip-gbt", action="store_true", help="logistic regression only (faster)")
 parser.add_argument("--sample", type=float, default=1.0, help="fraction of flights, for a quick test")
 parser.add_argument("--metrics-out", help="write the results table to this CSV")
+parser.add_argument("--gbt-trees", type=int, default=20, help="GBT number of trees (maxIter)")
+parser.add_argument("--gbt-depth", type=int, default=5, help="GBT maximum tree depth")
+parser.add_argument("--inbound", help="Parquet from build_inbound_features.py; adds the inbound-aircraft feature set")
 args = parser.parse_args()
 
 spark = (SparkSession.builder
@@ -51,10 +65,52 @@ spark.conf.set("spark.sql.session.timeZone", "UTC")
 data = spark.read.parquet(args.path)
 required = {"flight_date", "ORIGIN", "DEST", "OP_UNIQUE_CARRIER", "dep_hour_local", "DAY_OF_WEEK",
             "DISTANCE", "CRS_ELAPSED_TIME", "label", "weather_hour_utc", "weather_matched",
+            "sched_dep_utc", "CRS_DEP_TIME",
             *WEATHER_ALL}
 missing_cols = required - set(data.columns)
 if missing_cols:
     raise ValueError(f"Missing columns in {args.path}: {sorted(missing_cols)}")
+
+
+def add_congestion(frame):
+    """Scheduled departures at the origin in this flight's UTC hour and the hour before.
+
+    Computed from the schedule before any sampling or filtering, so a sample run still sees the true
+    counts. It uses no outcomes, only how many flights were scheduled.
+    """
+    hour = F.date_trunc("hour", "sched_dep_utc")
+    per_hour = (frame.withColumn("dep_hour", hour).groupBy("ORIGIN", "dep_hour")
+                .agg(F.count("*").alias("origin_hour_deps")))
+    prev_hour = (per_hour.withColumn("dep_hour", F.col("dep_hour") + F.expr("INTERVAL 1 HOUR"))
+                 .withColumnRenamed("origin_hour_deps", "origin_prev_hour_deps"))
+    return (frame.withColumn("dep_hour", hour)
+            .join(per_hour, ["ORIGIN", "dep_hour"], "left")
+            .join(prev_hour, ["ORIGIN", "dep_hour"], "left")
+            .withColumn("origin_prev_hour_deps", F.coalesce("origin_prev_hour_deps", F.lit(0)))
+            .drop("dep_hour"))
+
+
+def add_inbound(frame, path):
+    inbound = spark.read.parquet(path)
+    absent = set(INBOUND_KEY + ["inbound_status", "inbound_delay_min", "turnaround_min"]) - set(inbound.columns)
+    if absent:
+        raise ValueError(f"Missing columns in {path}: {sorted(absent)}")
+    joined = frame.join(inbound, INBOUND_KEY, "left")
+    return (joined
+            # flights not in the inbound file (no tail number, ambiguous key) get their own category
+            .withColumn("inbound_status", F.coalesce("inbound_status", F.lit("unknown")))
+            .withColumn("inbound_delay_min", F.coalesce(F.col("inbound_delay_min"), F.lit(0.0)))
+            .withColumn("turnaround_min", F.least(F.coalesce(F.col("turnaround_min"), F.lit(float(TURNAROUND_CAP))),
+                                                  F.lit(float(TURNAROUND_CAP)))))
+
+
+n_input = data.count()
+data = add_congestion(data)
+if args.inbound:
+    data = add_inbound(data, args.inbound)
+if data.count() != n_input:
+    raise ValueError("Joining the extra features changed the number of flights; check for duplicate keys.")
+
 if args.sample < 1:
     data = data.sample(withReplacement=False, fraction=args.sample, seed=7)
 
@@ -142,7 +198,7 @@ def evaluate(model, frame, features, name, threshold=0.5):
     rec = tp / (tp + fn) if tp + fn else 0.0
     f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0
     acc = (tp + tn) / (tp + fp + fn + tn)
-    print(f"{features:15s} {name:20s} acc={acc:.3f} prec={prec:.3f} rec={rec:.3f} "
+    print(f"{features:18s} {name:20s} acc={acc:.3f} prec={prec:.3f} rec={rec:.3f} "
           f"f1={f1:.3f} ROC-AUC={roc:.3f} PR-AUC={pr:.3f}")
     return {"features": features, "model": name, "accuracy": acc, "precision": prec,
             "recall": rec, "f1": f1, "roc_auc": roc, "pr_auc": pr}
@@ -156,12 +212,19 @@ classifiers = [("logistic regression",
 if not args.skip_gbt:
     classifiers.append(("GBT",
                         lambda: GBTClassifier(labelCol="label", featuresCol="features", weightCol="w",
-                                              maxIter=20, maxDepth=5, maxBins=400)))
+                                              maxIter=args.gbt_trees, maxDepth=args.gbt_depth,
+                                              maxBins=400)))
 
 feature_sets = [
     ("flight-only", BASE_CAT, BASE_NUM, ()),
-    ("flight+weather", BASE_CAT + WEATHER_CAT, BASE_NUM + WEATHER_NUM + WEATHER_FLAGS, WEATHER_NUM),
+    ("+weather", BASE_CAT + WEATHER_CAT, BASE_NUM + WEATHER_NUM + WEATHER_FLAGS, WEATHER_NUM),
+    ("+congestion", BASE_CAT + WEATHER_CAT, BASE_NUM + WEATHER_NUM + WEATHER_FLAGS + CONGESTION_NUM, WEATHER_NUM),
 ]
+if args.inbound:
+    feature_sets.append(("+inbound aircraft", BASE_CAT + WEATHER_CAT + INBOUND_CAT,
+                         BASE_NUM + WEATHER_NUM + WEATHER_FLAGS + CONGESTION_NUM + INBOUND_NUM, WEATHER_NUM))
+    print("inbound status in test flights:")
+    test.groupBy("inbound_status").count().orderBy(F.desc("count")).show()
 results = []
 for features, cats, nums, impute in feature_sets:
     for name, new_classifier in classifiers:

@@ -1,5 +1,6 @@
 data/
 *.csv
+!results/*.csv
 !data_config/*.csv
 *.parquet
 .DS_Store

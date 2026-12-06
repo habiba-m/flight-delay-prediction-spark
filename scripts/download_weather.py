@@ -1,14 +1,20 @@
 """Download ASOS/METAR weather from the Iowa Environmental Mesonet (IEM) for every airport
 that appears as an origin or destination in the BTS files.
 
-Expects the prezipped BTS column names (Origin, Dest). Saves one file per station for the
-requested UTC window as asos_<station>_<start>_<end>.csv. Existing files are skipped, so an
-interrupted run can simply be re-run. Stations with no data are listed in missing_stations.txt.
+Expects the prezipped BTS column names (Origin, Dest). Each airport is requested under its
+IEM station ID from data_config/iem_station_ids.csv (built by scripts/build_station_map.py),
+because IEM uses FAA IDs in the lower 48 and ICAO IDs elsewhere, while BTS uses IATA codes.
+
+Saves one file per airport for the requested UTC window as asos_<iata>_<start>_<end>.csv,
+with an added first column, airport (the BTS IATA code), before IEM's own station column.
+Join weather to flights on airport, not station. Existing files are skipped, so an
+interrupted run can simply be re-run. Airports with no data are listed in
+missing_stations.txt as iata,iem_id,start,end.
 
 Pad the window by a day on each side of the flight dates: late-evening local flights fall on
 the next UTC day, and lagged weather features reach back before the first flight.
 
-Usage: uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02 --bts-dir data/raw/bts --out data/raw/weather
+Usage: uv run python -u scripts/download_weather.py --start 2018-10-31 --end 2018-12-02
 """
 import argparse
 import time
@@ -64,7 +70,8 @@ def main():
     parser.add_argument("--start", type=date.fromisoformat, required=True, help="utc start date, e.g. 2018-10-31")
     parser.add_argument("--end", type=date.fromisoformat, required=True, help="utc end date (exclusive), e.g. 2018-12-02")
     parser.add_argument("--bts-dir", type=Path, default=Path("data/raw/bts"))
-    parser.add_argument("--stations", nargs="+", help="override the airport list, e.g. for a test run")
+    parser.add_argument("--station-map", type=Path, default=Path("data_config/iem_station_ids.csv"))
+    parser.add_argument("--stations", nargs="+", help="override the airport list (iata codes), e.g. for a test run")
     parser.add_argument("--out", type=Path, default=Path("data/raw/weather"))
     args = parser.parse_args()
     if args.end <= args.start:
@@ -72,19 +79,27 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
 
     stations = args.stations or airports_from_bts(args.bts_dir)
+    smap = pd.read_csv(args.station_map, dtype=str)
+    iem_ids = dict(zip(smap["iata"], smap["iem_id"]))
+    # an unmapped airport falls back to its iata code, which silently fails outside the lower 48
+    unmapped = sorted(set(stations) - set(iem_ids))
+    if unmapped:
+        print(f"warning: not in {args.station_map}, using iata code as-is: {' '.join(unmapped)}")
     print(f"{len(stations)} stations, {args.start} to {args.end} (utc)")
+
     missing_path = args.out / "missing_stations.txt"
     # start fresh each run, then append as we go so a crash keeps the list so far
     missing_path.write_text("")
     n_missing = 0
 
     for code in stations:
+        iem_id = iem_ids.get(code, code)
         # dates in the name, so a run over a different window never skips these files
         dest = args.out / f"asos_{code}_{args.start}_{args.end}.csv"
         if dest.exists():
             continue
         params = {
-            "station": code,
+            "station": iem_id,
             "data": "all",
             "sts": f"{args.start}T00:00Z",
             "ets": f"{args.end}T00:00Z",
@@ -98,17 +113,21 @@ def main():
             "report_type": [3, 4],
         }
         text = fetch(params)
-        # header-only response means iem has no station by that code
-        if len(text.strip().splitlines()) <= 1:
+        lines = text.strip().splitlines()
+        # header-only response means iem has no station by that id
+        if len(lines) <= 1:
             with open(missing_path, "a") as f:
-                f.write(f"{code},{args.start},{args.end}\n")
+                f.write(f"{code},{iem_id},{args.start},{args.end}\n")
             n_missing += 1
         else:
+            # prefix each line instead of parsing, so iem's values are saved byte-for-byte
+            lines = ["airport," + lines[0]] + [f"{code},{line}" for line in lines[1:]]
             tmp = dest.with_name(dest.name + ".part")
-            tmp.write_text(text)
+            tmp.write_text("\n".join(lines) + "\n")
             tmp.rename(dest)
         # iem rate-limits by ip, so stay at about one request per second
-        time.sleep(1)
+        # iem returned 429 on about half of requests at one per second, so wait longer
+        time.sleep(3)
 
     print(f"done; {n_missing} stations with no data (see {missing_path})")
 

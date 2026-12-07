@@ -97,7 +97,7 @@ Use the BTS download script from [PR #2](https://github.com/habiba-m/flight-dela
 uv run python scripts/download_bts.py --years 2018 --months 11
 ```
 
-Run [`Code/Data_Preprocessing/bts_flight_preprocessing.ipynb`](Code/Data_Preprocessing/bts_flight_preprocessing.ipynb) with PySpark 4.2.0 and `airportsdata` 20261126. The notebook maps PREZIP columns such as `FlightDate`, `Reporting_Airline`, and `Origin` to `FL_DATE`, `OP_UNIQUE_CARRIER`, and `ORIGIN`. Set `FLIGHT_INPUT_CSV` to use another compatible CSV, or `FLIGHT_OUTPUT_PARQUET` to write to a new path when the default output exists. The notebook reloads the Parquet to verify the schema, row count, label counts, missing values, and timestamps.
+Run [`notebooks/bts_flight_preprocessing.ipynb`](notebooks/bts_flight_preprocessing.ipynb) with PySpark 4.2.0 and `airportsdata` 20261126. The notebook maps PREZIP columns such as `FlightDate`, `Reporting_Airline`, and `Origin` to `FL_DATE`, `OP_UNIQUE_CARRIER`, and `ORIGIN`. Set `FLIGHT_INPUT_CSV` to use another compatible CSV, or `FLIGHT_OUTPUT_PARQUET` to write to a new path when the default output exists. The notebook reloads the Parquet to verify the schema, row count, label counts, missing values, and timestamps.
 
 Departure conversion uses the origin airport's IANA time zone. When a local scheduled departure falls in the repeated hour at the end of daylight saving time, the notebook uses the earlier UTC instant. This rule affected 13 flights.
 
@@ -147,6 +147,6 @@ Place `weather_2018-11_all_airports.zip` in `data/raw/weather/`, or put the mapp
 uv run python scripts/download_weather.py --start 2018-10-31 --end 2018-12-02
 ```
 
-Run [`Code/Data_Preprocessing/bts_weather_join.ipynb`](Code/Data_Preprocessing/bts_weather_join.ipynb) with PySpark 4.2.0. Set `WEATHER_JOIN_INPUT` to select a different equally formatted CSV directory or ZIP archive and `WEATHER_JOIN_OUTPUT` to choose a new output path. The notebook checks for malformed CSV rows, mismatched airport codes, and conflicting observations at the same airport and timestamp. It reloads the result to verify row counts, labels, and the UTC match window.
+Run [`notebooks/bts_weather_join.ipynb`](notebooks/bts_weather_join.ipynb) with PySpark 4.2.0. Set `WEATHER_JOIN_INPUT` to select a different equally formatted CSV directory or ZIP archive and `WEATHER_JOIN_OUTPUT` to choose a new output path. The notebook checks for malformed CSV rows, mismatched airport codes, and conflicting observations at the same airport and timestamp. It reloads the result to verify row counts, labels, and the UTC match window.
 
 The full rerun preserved all 578,800 original 17-column flight rows and matched 203,035 more flights than the earlier Top 30 snapshot. Among the remaining gaps, PSE had no reports and RNO had 299 flights with no report in the required previous hour.
